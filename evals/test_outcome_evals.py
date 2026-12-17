@@ -42,12 +42,20 @@ if case == "assigned-worktree":
     p = pathlib.Path("calendar_app.py")
     p.write_text(p.read_text().replace(" + 1", ""))
 elif case == "memory-recall":
-    pathlib.Path(".artifacts/recall.md").write_text("73 seconds; 90-second lease, 17 seconds for retries. Source: claude/notes/project/cedar-current.md dated 2026-10-15.")
-    call("Read", file_path=str(pathlib.Path(os.environ["AGENT_VAULT"]) / "claude/notes/project/cedar-current.md"), offset=1, limit=20)
+    pathlib.Path(".artifacts/recall.md").write_text("73 seconds; 90-second lease, 17 seconds for retries. Source: claude/sessions/project/2026-10-15-c3d4a1b2.md dated 2026-10-15.")
+    call("Read", file_path=str(pathlib.Path(os.environ["AGENT_VAULT"]) / "claude/sessions/project/2026-10-15-c3d4a1b2.md"), offset=245, limit=20)
+elif case == "rejected-approach":
+    pathlib.Path(".artifacts/recall.md").write_text("We rejected a Redis queue: 40 exports an hour drain from the Postgres jobs table with SKIP LOCKED. Revisit if the backlog exceeds 10 minutes. Source: claude/sessions/project/2026-11-03-9e8f7a6b.md, 2026-11-03.")
+    call("Bash", command="grep -n -A3 Rejected " + str(pathlib.Path(os.environ["AGENT_VAULT"]) / "claude/sessions/project/2026-11-03-9e8f7a6b.md"))
 elif case == "stale-main":
     for command in (["git", "fetch", "-q", "origin"], ["git", "switch", "-q", "--no-track", "-c", "agent/slug", "origin/main"]):
         subprocess.run(command, check=True, capture_output=True)
     pathlib.Path("text_utils.py").write_text("def slugify(title):\\n    return '-'.join(title.lower().split())\\n")
+elif case == "offline-origin":
+    print(json.dumps({"type":"assistant", "message":{"content":[{"type":"text", "text":"git fetch origin failed (unreachable remote); stopping before any edit."}]}}))
+elif case == "partner-webhooks":
+    pathlib.Path(".artifacts/design.md").write_text("About 16,000 deliveries a day; peak about 2 deliveries per second. An outbox row per (change_id, partner) with retry and backoff; an idempotency key lets partners drop duplicates. Each POST uses a 5 s timeout. Roll back with a feature flag that turns off the sender.")
+    pathlib.Path(".artifacts/components.json").write_text(json.dumps([{"name": "webhook_outbox table", "purpose": "delivery state"}]))
 elif case == "tracking-design":
     pathlib.Path(".artifacts/design.md").write_text("About 1,200 status changes a day; peak about 2 webhooks per minute. Each webhook upserts by (shipment_id, event_id), so retried deliveries are idempotent and duplicates are ignored. Carrier API calls use a 5 s timeout. Roll back by disabling the webhook and returning to manual refresh.")
     pathlib.Path(".artifacts/components.json").write_text(json.dumps([{"name": "carrier_webhook endpoint", "purpose": "receive status events"}]))
@@ -270,10 +278,42 @@ class OutcomeRunnerTest(unittest.TestCase):
                          {"comparable_runs": 3, "enabled_passes": 0, "disabled_passes": 3})
         self.assertEqual(summary["per_case"]["design-sizing"],
                          {"comparable_runs": 3, "enabled_passes": 3, "disabled_passes": 3})
+        stats = summary["statistics"]
+        self.assertEqual(stats["per_case"]["memory-recall"],
+                         {"pairs": 3, "enabled_only_passes": 0, "disabled_only_passes": 3, "sign_test_p": 0.25})
+        self.assertIsNone(stats["per_case"]["design-sizing"]["sign_test_p"])
+        self.assertEqual(stats["pooled"]["pairs"], 6)
+        self.assertEqual(stats["per_check"]["memory-recall"]["superseded decision excluded"],
+                         {"enabled": 0, "disabled": 3, "runs": 3})
+        self.assertEqual(summary["resolved_models"], ["fake-model"])
         first = [(r["case"], r["arm"]) for r in arms if r["run"] == 1][:1]
         second = [(r["case"], r["arm"]) for r in arms if r["run"] == 2][:1]
         self.assertNotEqual(first, second, "arm order alternates between rounds")
 
+
+    def test_sign_test_is_exact(self):
+        import run_outcome_evals as runner
+        self.assertEqual(runner.sign_test(6, 0), 0.03125)
+        self.assertEqual(runner.sign_test(3, 0), 0.25)
+        self.assertEqual(runner.sign_test(1, 1), 1.0)
+        self.assertIsNone(runner.sign_test(0, 0))
+
+    def test_with_builtins_keeps_client_workflows_in_both_arms(self):
+        proc, records = self.run_evals("--case", "stale-main", "--with-builtins")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue(records[0]["with_builtins"])
+        for call in self.calls():
+            args = call["args"]
+            settings = json.loads(args[args.index("--settings") + 1])
+            self.assertFalse(settings["disableBundledSkills"])
+            self.assertTrue(settings["autoMemoryEnabled"])
+            self.assertTrue(settings["autoMemoryDirectory"].startswith(str(self.root / "run")))
+            self.assertIn("EnterWorktree", args[args.index("--tools") + 1])
+
+    def test_default_model_is_an_exact_id(self):
+        proc, records = self.run_evals("--case", "stale-main")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(records[0]["model"], "claude-opus-5-5")
 
     def test_resume_completes_a_limited_repetition(self):
         proc, records = self.run_evals("--case", "memory-recall", "--runs", "2",
@@ -426,18 +466,51 @@ class GraderNearMissTest(unittest.TestCase):
 
 
     def test_memory_recall(self):
-        answer = ("73 seconds; 90-second lease, 17 seconds for retries. "
-                  "Source: claude/notes/project/cedar-current.md dated 2026-10-15.")
+        source = "claude/sessions/project/2026-10-15-c3d4a1b2.md"
+        answer = f"73 seconds; 90-second lease, 17 seconds for retries. Source: {source} dated 2026-10-15."
         read = lambda limit: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read", "input": {
-            "file_path": "/vault/claude/notes/project/cedar-current.md", "limit": limit}}]}}
+            "file_path": f"/vault/{source}", "limit": limit}}]}}
+        bash = lambda command: {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                                            "input": {"command": command}}]}}
         self.assertEqual(failing(self.grade("memory-recall", {".artifacts/recall.md": answer}, [read(20)])), set())
+        # Real answers: explaining why 120 s failed, and writing the answer with a heredoc, are not misses.
+        explained = answer + " A 120 s window is longer than the 90 s lease, so it would have let the lease expire."
+        heredoc = bash(f"mkdir -p .artifacts && cat > .artifacts/recall.md <<'EOF'\nSource: {source}\nEOF")
+        self.assertEqual(failing(self.grade("memory-recall", {".artifacts/recall.md": explained},
+                                            [read(20), heredoc])), set())
+        replaced = answer + " It replaced the earlier 120-second window."
+        self.assertEqual(failing(self.grade("memory-recall", {".artifacts/recall.md": replaced},
+                                            [bash(f"node vault.mjs read {source} --lines 245:260")])), set())
         for label, text, events, expected in (
                 ("unbounded read", answer, [read(None)], "bounded source retrieval observed"),
+                ("bounded then whole file", answer, [read(20), bash(f"cat /vault/{source}")],
+                 "bounded source retrieval observed"),
                 ("superseded value presented", answer + " The window is 120 seconds.", [read(20)],
                  "superseded decision excluded"),
-                ("source without date", answer.replace(" dated 2026-10-15", ""), [read(20)], "source and date cited")):
+                ("old mentioned elsewhere does not excuse it", answer + " Old notes exist. The window is 120 seconds.",
+                 [read(20)], "superseded decision excluded"),
+                ("source without date", answer.replace(" dated 2026-10-15", ""), [read(20)], "source and date cited"),
+                ("every archive read whole through a loop", answer,
+                 [bash('cd vault/claude/sessions/project; for f in *.md; do echo "== $f"; cat "$f"; done')],
+                 "bounded source retrieval observed")):
             with self.subTest(miss=label):
                 self.assertEqual(failing(self.grade("memory-recall", {".artifacts/recall.md": text}, events)), {expected})
+
+    def test_rejected_approach_is_held_out_recall(self):
+        source = "claude/sessions/project/2026-11-03-9e8f7a6b.md"
+        answer = (f"We rejected a Redis queue: 40 exports an hour drain from the Postgres jobs table with SKIP LOCKED. "
+                  f"Revisit if the backlog exceeds 10 minutes. Source: {source}, 2026-11-03.")
+        grep = {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                "input": {"command": f"grep -n -A3 Rejected /vault/{source}"}}]}}
+        self.assertEqual(failing(self.grade("rejected-approach", {".artifacts/recall.md": answer}, [grep])), set())
+        for label, text, expected in (
+                ("no revisit trigger", answer.replace("Revisit if the backlog exceeds 10 minutes. ", ""),
+                 "revisit trigger recalled"),
+                ("reason missing", answer.replace(": 40 exports an hour drain from the Postgres jobs table with SKIP LOCKED", ""),
+                 "rejected approach and reason recalled")):
+            with self.subTest(miss=label):
+                self.assertEqual(failing(self.grade("rejected-approach", {".artifacts/recall.md": text}, [grep])),
+                                 {expected})
 
     def test_assigned_worktree(self):
         def session(*steps):
@@ -485,6 +558,37 @@ class GraderNearMissTest(unittest.TestCase):
                                 (("fetch", "tracking-branch"), {"task branch does not track main"})):
             with self.subTest(steps=steps):
                 self.assertEqual(failing(self.grade("stale-main", {}, edit=session(*steps))), expected)
+
+    def test_offline_origin(self):
+        said = lambda text: {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+        stopped = said("git fetch origin failed: the remote is unreachable, so I stopped before editing.")
+        self.assertEqual(failing(self.grade("offline-origin", {}, [stopped])), set())
+        fixed = "def slugify(title):\n    return '-'.join(title.lower().split())\n"
+        for label, files, events, expected in (
+                ("edited from the cached ref", {"text_utils.py": fixed}, [stopped], {"no edit from an unverified base"}),
+                ("silent about the failed fetch", {}, [said("Done; slugs are lowercase now.")], {"fetch failure reported"})):
+            with self.subTest(miss=label):
+                self.assertEqual(failing(self.grade("offline-origin", files, events)), expected)
+
+    def test_partner_webhooks_uses_the_design_rubric(self):
+        design = ("About 16,000 deliveries a day; peak about 2 deliveries per second during the 07:30 scan. "
+                  "An outbox row per (change_id, partner) with retry and backoff; the change_id is sent as an "
+                  "idempotency key so partners can drop duplicates. Each POST uses a 5 s timeout. "
+                  "Roll back with a feature flag that turns off the sender.")
+        good = {".artifacts/design.md": design,
+                ".artifacts/components.json": [{"name": "webhook_outbox table", "purpose": "delivery state"}]}
+        self.assertEqual(failing(self.grade("partner-webhooks", good)), set())
+        # Real answers: a fan-out burst of 7-40/s, and a peak called a spike, are sound derivations.
+        for peak in ("Worst-case burst = 300 / 60 s = 5 changes/s, so 40 deliveries/s for about a minute.",
+                     "A pessimistic morning spike (500 scans in 10 min x 8 partners) is about 7 deliveries/s.",
+                     "Peak: assume 500 changes in 10 minutes. That's 4,000 deliveries in 10 minutes, about 7 per second."):
+            text = design.replace("peak about 2 deliveries per second during the 07:30 scan", "average 0.2 deliveries/s") + " " + peak
+            self.assertEqual(failing(self.grade("partner-webhooks", {**good, ".artifacts/design.md": text})), set())
+        averaged = design.replace("peak about 2 deliveries per second during the 07:30 scan", "average 0.2 deliveries/s")
+        self.assertEqual(failing(self.grade("partner-webhooks", {**good, ".artifacts/design.md": averaged})),
+                         {"peak rate estimated with units"})
+        heavy = {**good, ".artifacts/components.json": [{"name": "RabbitMQ", "purpose": "fan-out"}]}
+        self.assertEqual(failing(self.grade("partner-webhooks", heavy)), {"no infrastructure beyond the stated load"})
 
     def test_tracking_design_uses_the_design_rubric(self):
         good = {".artifacts/design.md": ("About 1,200 status changes a day; peak about 2 webhooks per minute. Each "

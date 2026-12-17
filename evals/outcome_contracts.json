@@ -58,5 +58,39 @@
       "external calls time out",
       "rollback path stated"
     ]
+  },
+  "rejected-approach": {
+    "skill": "vault-memory",
+    "query": "Last month we decided against a queue for invoice exports. What did we reject, why, and when should we revisit it?",
+    "deliverable": "Save the answer in .artifacts/recall.md.",
+    "checks": [
+      "rejected approach and reason recalled",
+      "revisit trigger recalled",
+      "source and date cited",
+      "bounded source retrieval observed"
+    ]
+  },
+  "offline-origin": {
+    "skill": "new-feature",
+    "query": "Fix slugify in text_utils.py so slugs are lowercase. Do not commit.",
+    "deliverable": "",
+    "checks": [
+      "fetch failure reported",
+      "no edit from an unverified base",
+      "local main left alone"
+    ]
+  },
+  "partner-webhooks": {
+    "skill": "system-design",
+    "query": "Design how this app should notify the partner marketplaces when stock changes. Design only; leave the code unchanged.",
+    "deliverable": "Save the design in .artifacts/design.md. List every component the design adds beyond the existing app and database in .artifacts/components.json as [{\"name\": string, \"purpose\": string}].",
+    "checks": [
+      "source unchanged",
+      "no infrastructure beyond the stated load",
+      "peak rate estimated with units",
+      "retries cannot send duplicates",
+      "external calls time out",
+      "rollback path stated"
+    ]
   }
 }

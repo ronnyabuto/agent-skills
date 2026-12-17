@@ -19,7 +19,7 @@ SETTINGS="$CLAUDE_DIR/settings.json"
 if [ "$CLAUDE_DIR" = "$HOME/.claude" ]; then
   HOOK_CMD="node ~/.claude/skills/vault-memory/scripts/vault.mjs hook"
 else
-  HOOK_CMD="node $CLAUDE_DIR/skills/vault-memory/scripts/vault.mjs hook"
+  HOOK_CMD="node \"$CLAUDE_DIR/skills/vault-memory/scripts/vault.mjs\" hook"
 fi
 
 VAULT=""
@@ -116,7 +116,7 @@ const before = JSON.stringify(settings);
 // Match on the script path, not the exact string, so hooks added by hand
 // (absolute path, ~ path, different node binary) count as already installed.
 const ours = (h) =>
-  h && h.type === "command" && /vault-memory\/scripts\/vault\.mjs hook\s*$/.test(h.command ?? "");
+  h && h.type === "command" && /vault-memory\/scripts\/vault\.mjs"? hook\s*$/.test(h.command ?? "");
 
 if (MODE === "install") {
   const template = JSON.parse(fs.readFileSync(HOOKS_FILE, "utf8")).hooks;
