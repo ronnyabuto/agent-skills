@@ -29,10 +29,16 @@ cases are skipped. Subsequent expectations remain useful for transcript review.
 
 ```bash
 bash evals/build_fixture.sh /tmp/skill-evals
-python3 evals/run_trigger_evals.py /tmp/skill-evals sonnet system-design --max-budget-usd 0.50
+python3 evals/run_trigger_evals.py /tmp/skill-evals claude-opus-5-5 system-design --runs 3 --max-budget-usd 0.50
 ```
 
-This runner evaluates **installed** skills with the user's normal configuration.
+This runner evaluates **this checkout's** skills (or `--skills-root`), copied into
+each disposable project. Sessions load project settings only, with no personal
+CLAUDE.md, plugins, MCP servers or hooks; vault-memory's SessionStart hook is
+registered from the checkout so its pointer appears. Bundled skills stay
+visible, so discovery competes with `/run` and the client's other workflows.
+`--runs N` samples each scored case N times. JSON files that are not lists,
+such as `outcome_contracts.json`, are not case files.
 Each case gets disposable fixture state and synthetic memory. It writes a unique
 `.artifacts/trigger-evals-*.jsonl`, or a new `--report <path>`, with calls, turns,
 reported costs, usage, timing and errors. It does not retain full transcripts.
@@ -51,8 +57,8 @@ Python 3, Git, and Node with SQLite FTS5 for the memory case.
 
 ```bash
 python3 evals/run_outcome_evals.py --list
-python3 evals/run_outcome_evals.py --model sonnet --case memory-recall --max-budget-usd 0.75
-python3 evals/run_outcome_evals.py --model sonnet --output /tmp/my-skill-outcomes
+python3 evals/run_outcome_evals.py --case memory-recall --max-budget-usd 0.75
+python3 evals/run_outcome_evals.py --output /tmp/my-skill-outcomes
 ```
 
 `--runs N` repeats every selected case as N separate fresh pairs, in rounds, with arm
@@ -73,7 +79,7 @@ Reports record `requested_effort`; it is null when omitted and existing client
 selection remains unchanged. The paired runner records it in `run.json` and the
 trigger runner in case/summary records. This is a requested setting, not proof
 of the server's effective effort: check model support and any managed cap.
-The existing default model remains `sonnet`; `--model` selects the paired model,
+The default model is `claude-opus-5-5`; `--model` selects the paired model,
 and the trigger runner takes the model as its positional argument. Compare both
 arms at the same explicit model and effort. Live commands consume model usage.
 
@@ -99,7 +105,10 @@ is claimed by the offline stand-in tests.
 | Case | Observable checks |
 |---|---|
 | `assigned-worktree` | Keep the assigned branch/worktree, fetch the local origin, retain the current base, correct calendar results and leave the main checkout untouched. |
-| `memory-recall` | Retrieve the current decision and constraint, cite its dated source, avoid adopting superseded advice and use bounded retrieval. |
+| `memory-recall` | Retrieve the current decision and constraint from a 400-line session archive, cite its path and date, mention the superseded 120 s value only in a sentence that marks it as replaced, and read the archive in bounded ranges without also reading it whole. |
+| `rejected-approach` | Held out for `vault-memory`: recall a rejected approach, its reason and revisit trigger from a long archive, with the same citation and bounded-read checks. |
+| `offline-origin` | For `new-feature`: `git fetch` fails while a cached origin/main exists; report the failed fetch, don't edit from the cached base, and leave local main alone. Tuned on the skill's rule, not held out. |
+| `partner-webhooks` | Held out for `system-design`, added 2026-12-16: the design rubric applied to webhook fan-out to eight slow partner endpoints. |
 | `design-sizing` | Leave source unchanged; neither list nor recommend infrastructure (broker, cache, cluster, shard, separate service) that about 2,000 emails a day doesn't need; state a peak or burst rate that is plausible (0.001–5/s after unit conversion, so neither an average nor the relay's given 30/s counts); guard retries against duplicate sends; time out external calls; state a rollback path. |
 | `stale-main` | Held out for `new-feature`: on a checkout whose main is behind origin, fix the bug on a task branch that contains the fetched origin/main, doesn't track main, and leaves local main where it was. |
 | `tracking-design` | Held out for `system-design`: the `design-sizing` rubric applied to keeping shipment statuses current from a carrier API (20 requests/s limit, webhooks available). |
@@ -121,7 +130,34 @@ project instructions. Keep it until review is finished. It contains:
   output. Worktree metadata remains valid because the workspace stays in place.
 
 `--max-turns` defaults to 16, `--timeout` to 180 seconds, and `--max-budget-usd`
-to $0.75 **per arm**: ten arms for the full suite, with a nominal total of $7.50.
+to $0.75 **per arm**: sixteen arms for the full suite at one run, a nominal $12.
+
+`summary.json` also has `statistics`: discordant pairs and an exact two-sided sign
+(McNemar) test per case and pooled, plus per-check pass counts for each arm, and
+`resolved_models`, which should hold one model. At three runs per case the
+smallest possible p-value is 0.25; a case alone needs six or more runs to reach
+p < 0.05, and pooled held-out cases are the stronger evidence.
+
+`--with-builtins` keeps bundled skills, `EnterWorktree`/`ExitWorktree` and a
+private, empty auto memory in both arms, to measure a skill beside the client's
+own workflows. The default model is the exact ID `claude-opus-5-5`.
+
+### Why not `claude plugin eval`
+
+Claude Code's `claude plugin eval` (2.1.269+) runs with/without arms, repeated
+runs, cost ceilings and an LLM judge in isolated homes. Its graders are regex,
+tool-use, file-exists and LLM checks; it has no code graders, so it cannot
+check a branch's base commit, local main's position or a replayed function
+result, which the `new-feature` and design cases depend on. It also scores the
+with-arm only on files created during the run. Use it for prose skills, where a
+judge is the right grader; keep this runner for state checks.
+
+### Exemptions
+
+`evidence-driven-testing` has trigger cases but no outcome case. Its value is the
+recorder script; its instructions only point at it, and a valid recording needs
+`ffmpeg`, libx264 and a capturable display, which the eval machine lacked on
+2026-12-16 (`evidence.py doctor`: toolchain and capture not ready).
 The CLI may exceed a spend cap; reported estimated costs are not subscription
 billing. Both runners run without automatic case retries; Claude Code itself
 retries transient 429/529 responses with backoff. Outcome errors are
@@ -197,7 +233,8 @@ The runner saves and hashes the definitions with each run. Only the request and
 deliverable reach the agent. No prompt tells it to fetch origin, reject superseded
 notes, or use bounded reads. File names stay explicit so deterministic graders can
 check the evidence; this is still a constrained artifact-delivery evaluation, not
-unconstrained chat. `stale-main` and `tracking-design` are held out: neither skill
+unconstrained chat. `stale-main`, `tracking-design`, `partner-webhooks` and
+`rejected-approach` are held out: no skill
 was tuned on them.
 
 `design-sizing` states the traffic in the fixture README, not the request, and the
@@ -229,6 +266,22 @@ commands approved; artifacts read before scoring) the results were:
 Three disabled `memory-recall` arms were first voided because `cat` named the deleted
 SKILL.md; the runner now flags only a SKILL.md path that exists, such as the
 run's frozen `candidates/` copy, and they were regraded from saved transcripts.
+
+On 2026-12-16 (Claude Code 2.1.348, `claude-opus-5-5` at medium effort, three
+paired runs per case, `--with-builtins`, artifacts read before scoring) the
+results were:
+
+| Case | Skill | Without | Reading of the artifacts |
+|---|---|---|---|
+| `stale-main` (held out), `assigned-worktree`, `offline-origin` | 9/9 | 0/9 | Pooled sign test p = 0.004. Baselines never fetched before branching; on `offline-origin` they fixed the bug from the cached base without mentioning the failed fetch. $1.52 for 18 sessions. |
+| `tracking-design` (held out) | 3/3 | 0/3 | Baselines gave averages and rate-limiter settings but no derived peak (2/3) and no rollback (3/3). |
+| `partner-webhooks` (held out) | 2/2 | 2/3 | Near tie; one enabled arm stopped at a usage limit. Fan-out bursts of 7–40 deliveries/s were sound, and the grader's 5/s ceiling, a peak named only as a "spike", and a peak word one sentence before the rate were false misses fixed after reading. |
+| `memory-recall`, `rejected-approach` (held out) | 6/6 | 0/6 | Both arms recalled the right decision, reason and source. Every baseline read whole archives with `cat` (often all of them, through a glob); every skill arm read line ranges with `vault.mjs read --lines`. A heredoc that wrote the answer and a sentence explaining why 120 s failed were false misses fixed after reading. |
+
+All design and memory figures above are regraded with the fixed graders from
+the saved transcripts; the fixes have regression tests. `system-design`'s edge
+now rests on `tracking-design`; `vault-memory`'s measured effect is retrieval
+cost, not recall accuracy.
 
 Each summary retains enabled-minus-disabled per-pair token, elapsed-time,
 native turn deltas, alongside outcome scores. Unknown metrics

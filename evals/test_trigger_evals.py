@@ -19,8 +19,10 @@ vault = pathlib.Path(settings["env"]["AGENT_VAULT"])
 assert vault.parent.exists()
 assert not pathlib.Path("claimed").exists(), "previous case leaked state"
 pathlib.Path("claimed").write_text("claimed")
+skills = sorted(p.name for p in pathlib.Path(".claude/skills").glob("*") if (p / "SKILL.md").is_file())
 with open(os.environ["CALL_LOG"], "a") as log:
-    log.write(json.dumps({"args": args, "vault": str(vault), "cwd": os.getcwd(), "effort": os.environ.get("CLAUDE_CODE_EFFORT_LEVEL")}) + "\\n")
+    log.write(json.dumps({"args": args, "vault": str(vault), "cwd": os.getcwd(), "skills": skills,
+                          "settings": settings, "effort": os.environ.get("CLAUDE_CODE_EFFORT_LEVEL")}) + "\\n")
 print("CLI startup notice", flush=True)
 for event in query["events"]:
     print(json.dumps(event), flush=True)
@@ -60,12 +62,16 @@ class TriggerRunnerTest(unittest.TestCase):
                     "CALL_LOG": str(self.root / "calls.jsonl")}
         self.env.pop("EVAL_MAX_BUDGET_USD", None)
         self.env.pop("EVAL_MAX_TURNS", None)
+        self.skills = self.root / "skills"
+        (self.skills / "demo").mkdir(parents=True)
+        (self.skills / "demo" / "SKILL.md").write_text("---\nname: demo\ndescription: demo\n---\n")
 
     def run_cases(self, cases, *options):
         (self.root / "demo.json").write_text(json.dumps(cases))
         proc = subprocess.run(
             [sys.executable, str(self.root / RUNNER.name), str(self.root / "fixtures"),
-             "test-model", "demo", "--report", str(self.root / "report.jsonl"), *options],
+             "test-model", "demo", "--report", str(self.root / "report.jsonl"),
+             "--skills-root", str(self.skills), *options],
             env=self.env, capture_output=True, text=True, timeout=10,
         )
         report = self.root / "report.jsonl"
@@ -120,6 +126,35 @@ class TriggerRunnerTest(unittest.TestCase):
             self.assertFalse(Path(call["cwd"]).exists())
             self.assertTrue(call["vault"].startswith(str(Path(call["cwd"]).parent)))
         self.assertFalse((self.root / "fixtures" / "webapp" / "claimed").exists())
+
+    def test_contract_files_are_not_cases_and_sessions_are_isolated(self):
+        (self.root / "outcome_contracts.json").write_text(json.dumps({"demo-case": {"skill": "demo"}}))
+        proc, records = self.run_cases([self.case([invocation(), result()])], "--runs", "2")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual([(r["case"], r["run"]) for r in records[:-1]], [(1, 1), (1, 2)])
+        self.assertEqual(records[-1]["runs"], 2)
+        calls = [json.loads(line) for line in (self.root / "calls.jsonl").read_text().splitlines()]
+        for call in calls:
+            args = call["args"]
+            self.assertEqual(call["skills"], ["demo"])
+            self.assertEqual(args[args.index("--setting-sources") + 1], "project")
+            self.assertIn("--strict-mcp-config", args)
+            self.assertIn("**/CLAUDE.md", call["settings"]["claudeMdExcludes"])
+            self.assertFalse(call["settings"]["autoMemoryEnabled"])
+
+    def test_every_case_file_in_this_checkout_loads(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("runner", RUNNER)
+        runner = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(RUNNER.parent))
+        spec.loader.exec_module(runner)
+        loaded = dict(runner.case_files())
+        self.assertNotIn("outcome_contracts", loaded)
+        for skill, cases in loaded.items():
+            self.assertTrue((RUNNER.parent.parent / skill / "SKILL.md").is_file(), skill)
+            for case in cases:
+                self.assertIsInstance(case["query"], str)
+                self.assertIsInstance(case["expected_behavior"][0], str)
 
     def test_missing_result_is_error_even_after_skill_invocation(self):
         rejected = result(0)

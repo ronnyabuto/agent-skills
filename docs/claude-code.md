@@ -1,6 +1,6 @@
 # Claude Code compatibility
 
-Reviewed on 2026-11-19 with Claude Code **2.1.328**, Node **24.14.1** and
+Reviewed on 2026-12-16 with Claude Code **2.1.348**, Node **24.14.1** and
 Python **3.14.4**. The offline checks exercise the helper scripts and evaluation
 harness; live outcome reports record their own CLI version, candidate hashes,
 resolved model usage and results. A successful harness check alone does not
@@ -28,7 +28,9 @@ discoverable. Optional fields are added only when the workflow needs them.
 `allowed-tools` pre-approves
 permissions; it does not establish a read-only sandbox.
 
-Vault archiving stays in settings-level hooks. Skill-scoped hooks register only
+Vault archiving stays in settings-level hooks. SessionEnd hooks share a 1.5-second budget
+regardless of their `timeout`; archiving a 35 MB transcript took about 0.6 s on 2026-12-16,
+and PreCompact archives long sessions before they end. Skill-scoped hooks register only
 when the skill loads and cannot provide session-wide archiving on their own.
 The installer still links folders and preserves other settings; this update
 does not require rerunning it or changing global configuration.
@@ -38,12 +40,29 @@ does not require rerunning it or changing global configuration.
 | Existing workflow | What this collection adds |
 |---|---|
 | `/run`, `/verify`, project launch skills | `evidence-driven-testing` records the live UI those recipes launch when a video is requested; it adds no other verification workflow. |
+| `EnterWorktree`, `claude --worktree`, `worktree.baseRef: "fresh"` | `new-feature` stops and reports when `git fetch` fails; the built-in fresh base falls back to the cached ref. The `offline-origin` case measures this. |
+| `/ship`, `/steward` | No overlap in content: `new-feature` sets up the branch before the first edit; those take over at commit and PR time. |
 | Built-in auto memory | `vault-memory` provides an explicit local Markdown archive and keyword search across sessions and decision notes. It requires its own hooks and privacy configuration. |
 
 See the [bundled skills documentation](https://code.claude.com/docs/en/skills#bundled-skills)
 for availability on the installed client. Bundled prompts evolve with Claude
 Code; a similar name or capability alone is not a reason to remove a local
 skill. Evaluate its incremental value with fresh enabled/disabled sessions.
+
+## Changes reviewed through 2.1.348
+
+- Auto memory loads the first 200 lines of `MEMORY.md` each session. `vault-memory`
+  leaves preferences and feedback to it and keeps decisions, constraints,
+  rejected approaches and full transcripts.
+- `/run` and `/verify` are bundled. Neither records video, so the recorder is
+  still distinct; the trigger runner keeps bundled skills visible so discovery
+  is measured against them.
+- `claude plugin eval` offers with/without arms, repeated runs and an LLM judge,
+  but no code graders, so it cannot check git state such as a branch's base
+  commit. The paired runner stays for that; see [evaluation](../evals/README.md).
+- SessionEnd hooks share a 1.5-second budget (see the hooks reference).
+- `python3 evals/run_outcome_evals.py --with-builtins` keeps bundled skills,
+  the worktree tools and an empty private auto memory in both arms.
 
 ## Optional diagnostics and visibility
 

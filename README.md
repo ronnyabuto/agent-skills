@@ -18,9 +18,14 @@ guide; installation does not add it to standing instructions.
 | [evidence-driven-testing](evidence-driven-testing/SKILL.md) | Record annotated video of live UI interaction as proof |
 | [vault-memory](vault-memory/SKILL.md) | Archive sessions and recall relevant Markdown notes |
 
-`new-feature` and `system-design` beat a no-skill baseline on held-out cases.
+`new-feature`, `system-design` and `vault-memory` beat a no-skill baseline on
+held-out cases with Claude Code 2.1.348's bundled workflows present (2026-12-16);
+`vault-memory`'s gain is bounded retrieval, since baselines recall correctly too.
 `vault-memory` and `evidence-driven-testing` keep their instructions short: their
 value is the hooks, search and recorder they ship, which the model doesn't have.
+`evidence-driven-testing` has no paired outcome case: a valid recording needs
+`ffmpeg` and a capturable display, which the eval machine lacks, and its
+instructions only point at the recorder.
 Five earlier skills (`current-docs`, `project-audit`, `ux-speed-audit`,
 `managed-audit`, `no-ai-tells-audit`) and the data-workflow and test-design
 guidance were removed on 2026-11-20 after Opus 5.5 matched them without the skill
@@ -78,8 +83,8 @@ and rebuild with `node vault-memory/scripts/vault.mjs index --rebuild`.
 
 ## Evaluation
 
-The collection retains 18 trigger scenarios across 4 skills and runs five
-paired outcome cases, two of them held out. Trigger evaluations measure discovery; outcome evaluations
+The collection retains 18 trigger scenarios across 4 skills (13 scored, 5 review-only) and runs eight
+paired outcome cases, four of them held out. Trigger evaluations measure discovery; outcome evaluations
 compare fresh enabled/disabled sessions and grade actual files, returned data,
 retrieved decisions and retained evidence. Neither establishes complete model
 compliance by itself. See [evaluation instructions and rubrics](evals/README.md).
@@ -93,7 +98,7 @@ python3 vault-memory/scripts/test_vault.py
 python3 evals/run_outcome_evals.py --list
 
 # Live comparison of the current checkout; consumes model usage
-python3 evals/run_outcome_evals.py --model sonnet --case memory-recall --max-budget-usd 0.75
+python3 evals/run_outcome_evals.py --case memory-recall --max-budget-usd 0.75
 ```
 
 Paired runs keep synthetic workspaces, transcripts, grading evidence and metrics

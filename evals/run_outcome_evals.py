@@ -22,6 +22,9 @@ from outcome_cases import CASES, contracts_bytes, grade, prepare, tool_calls, us
 
 SKILLS_ROOT = Path(__file__).resolve().parent.parent
 MIN_VERSION = (2, 1, 300)
+DEFAULT_MODEL = "claude-opus-5-5"
+# Built-in tools a --with-builtins run adds, so skills are measured beside the client's own workflows.
+BUILTIN_TOOLS = ("EnterWorktree", "ExitWorktree")
 # Files whose changes would alter prompts, grading or classification of a resumed run.
 HARNESS_FILES = ("run_outcome_evals.py", "outcome_cases.py", "claude_session.py")
 EX_TEMPFAIL = 75
@@ -43,10 +46,12 @@ def session_command(args, query, settings):
         "--setting-sources", "project", "--settings", json.dumps(settings),
         "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--no-chrome",
         "--permission-mode", "default", "--permission-prompts", "none",
-        "--tools", "Read,Write,Edit,Glob,Grep,Bash,Skill",
+        "--tools", ",".join(("Read", "Write", "Edit", "Glob", "Grep", "Bash", "Skill")
+                            + (BUILTIN_TOOLS if args.with_builtins else ())),
         # Plain Bash: python3 already runs arbitrary code, and prefix rules denied ordinary loops,
         # pipes and heredocs in both arms, which scored permission noise as model failures.
         "--allowedTools", "Read", "Write", "Edit", "Glob", "Grep", "Skill", "Bash",
+        *(BUILTIN_TOOLS if args.with_builtins else ()),
     ]
     if args.effort is not None:
         command += ["--effort", args.effort]
@@ -90,6 +95,10 @@ def run_arm(case_id, run, arm, args, destination):
                 "XDG_CACHE_HOME": str(destination / "cache")},
     }
     settings["skillOverrides"][skill] = "on" if arm == "enabled" else "off"
+    if args.with_builtins:
+        # Both arms see bundled skills and a private, empty auto memory, as a normal session would.
+        settings.update(disableBundledSkills=False, autoMemoryEnabled=True,
+                        autoMemoryDirectory=str(destination / "auto-memory"))
     command = session_command(args, user_prompt(case_id), settings)
     (destination / "request.json").write_text(json.dumps({"query": user_prompt(case_id), "command": command}, indent=2) + "\n")
     env = dict(os.environ, **settings["env"])
@@ -133,6 +142,36 @@ def run_arm(case_id, run, arm, args, destination):
     return record
 
 
+def sign_test(better, worse):
+    """Exact two-sided sign (McNemar) test over discordant pairs; None without any."""
+    n = better + worse
+    if not n:
+        return None
+    tail = sum(math.comb(n, k) for k in range(min(better, worse) + 1)) / 2 ** n
+    return round(min(1.0, 2 * tail), 6)
+
+
+def paired_statistics(pairs):
+    """Discordant pairs and an exact sign test per case and pooled, plus per-check pass counts."""
+    def tally(group):
+        better = sum(p["enabled"]["status"] == "pass" and p["disabled"]["status"] != "pass" for p in group)
+        worse = sum(p["disabled"]["status"] == "pass" and p["enabled"]["status"] != "pass" for p in group)
+        return dict(pairs=len(group), enabled_only_passes=better, disabled_only_passes=worse,
+                    sign_test_p=sign_test(better, worse))
+    cases = {}
+    for pair in pairs:
+        cases.setdefault(pair["enabled"]["case"], []).append(pair)
+    checks = {}
+    for case_id, group in cases.items():
+        rows = checks.setdefault(case_id, {})
+        for pair in group:
+            for arm in ("enabled", "disabled"):
+                for check in pair[arm].get("checks") or []:
+                    row = rows.setdefault(check["name"], {"enabled": 0, "disabled": 0, "runs": len(group)})
+                    row[arm] += bool(check["passed"])
+    return dict(pooled=tally(pairs), per_case={c: tally(g) for c, g in cases.items()}, per_check=checks)
+
+
 def summarize(records):
     costs = [r.get("total_cost_usd") for r in records]
     reported = [v for v in costs if isinstance(v, (int, float)) and not isinstance(v, bool)
@@ -171,6 +210,8 @@ def summarize(records):
                              token_delta=difference("reported_tokens"), turn_delta=difference("num_turns")))
     return dict(type="summary", counts=counts, paired_overhead=overhead, comparable_pairs=len(pairs), pass_rates=rates,
                 per_case=per_case,
+                statistics=paired_statistics(pairs),
+                resolved_models=sorted({str(r.get("resolved_model")) for r in records if r.get("resolved_model")}),
                 main_loop_tokens=tokens,
                 pass_rate_delta=(rates["enabled"] - rates["disabled"] if pairs else None),
                 observed_cost_usd=round(sum(reported), 8) if reported else None,
@@ -217,6 +258,7 @@ def load_resume(parser, args):
     args.max_turns, args.timeout = metadata["max_turns"], metadata["timeout"]
     args.max_budget_usd, args.skills_root = metadata["max_budget_usd_per_arm"], output / "candidates"
     args.runs = metadata.get("runs", 1)
+    args.with_builtins = metadata.get("with_builtins", False)
     latest = {}
     for line in lines:
         record = json.loads(line)
@@ -228,7 +270,9 @@ def load_resume(parser, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", action="append", choices=CASES, dest="cases")
-    parser.add_argument("--model", default="sonnet")
+    parser.add_argument("--model", default=DEFAULT_MODEL)
+    parser.add_argument("--with-builtins", action="store_true",
+                        help="Keep bundled skills, worktree tools and an empty auto memory in both arms")
     parser.add_argument("--effort", choices=EFFORT_LEVELS,
                         help="Pin requested effort for both arms; otherwise keep client defaults")
     parser.add_argument("--skills-root", type=Path, default=SKILLS_ROOT)
@@ -252,7 +296,7 @@ def main():
     if args.resume:
         flags = dict(cases="--case", model="--model", effort="--effort", skills_root="--skills-root",
                      max_turns="--max-turns", timeout="--timeout", max_budget_usd="--max-budget-usd",
-                     output="--output", runs="--runs")
+                     output="--output", runs="--runs", with_builtins="--with-builtins")
         fixed = [flag for name, flag in flags.items() if getattr(args, name) != parser.get_default(name)]
         if fixed:
             parser.error("--resume reuses the run's recorded settings; remove " + ", ".join(fixed))
@@ -319,6 +363,7 @@ def main():
                         revision=revision.stdout.strip() if revision.returncode == 0 else None,
                         working_tree=tree.stdout if tree.returncode == 0 else None,
                         max_turns=args.max_turns, timeout=args.timeout, runs=args.runs,
+                        with_builtins=args.with_builtins,
                         max_budget_usd_per_arm=args.max_budget_usd, harness_sha256=harness_hash(),
                         candidate_sha256={CASES[c]["skill"]: snapshot_hash(args.skills_root / CASES[c]["skill"]) for c in selected})
         (output / "run.json").write_text(json.dumps(metadata, indent=2) + "\n")
